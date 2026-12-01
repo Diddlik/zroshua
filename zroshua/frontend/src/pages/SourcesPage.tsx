@@ -1,30 +1,20 @@
 import { useState } from 'react';
-import {
-  ActionIcon,
-  Button,
-  Card,
-  Checkbox,
-  Group,
-  Modal,
-  MultiSelect,
-  NumberInput,
-  Select,
-  SimpleGrid,
-  Stack,
-  Text,
-  TextInput,
-  Title,
-} from '@mantine/core';
+import { Button, Checkbox, Group, Modal, MultiSelect, NumberInput, Select, Stack, Text, TextInput } from '@mantine/core';
 import { IconEdit, IconTrash } from '@tabler/icons-react';
 import { notifications } from '@mantine/notifications';
-import { api, Group as ZGroup, WaterSource } from '../api';
+import { api, EngineState, Group as ZGroup, WaterSource } from '../api';
 import { useResource } from '../hooks';
 import { EntitySelect } from '../components/common';
 import { t } from '../i18n';
 import { HintLabel, HintTitle } from '../components/Hint';
+import { CardGrid, FieldGrid, Panel, PanelHeader, UiButton } from '../ui/kit';
+import { SourceCard } from '../ui/garden';
+import { sourceView } from '../view/garden';
+import { useGarden } from '../view/useGarden';
 
-export default function SourcesPage() {
+export default function SourcesPage({ state }: { state: EngineState | null }) {
   const { data: sources, reload } = useResource<WaterSource[]>('/sources');
+  const { garden } = useGarden(state, ['sources']);
   const { data: groups } = useResource<ZGroup[]>('/groups');
   const [editing, setEditing] = useState<Partial<WaterSource> | null>(null);
   const notifyErr = (e: any) => notifications.show({ message: e.message, color: 'red' });
@@ -48,35 +38,30 @@ export default function SourcesPage() {
         <Button onClick={() => setEditing({ name: '', type: 'well', pumpStartDelayS: 0, pumpStopDelayS: 0 })}>{t('Add source')}</Button>
       </Group>
 
-      {(sources ?? []).map((s) => (
-        <Card key={s.id} withBorder>
-          <Group justify="space-between">
-            <Group gap="xs">
-              <Text fw={600}>{s.name}</Text>
-              <Text size="sm" c="dimmed">
-                {{ well: t('well'), barrel: t('barrel'), mains: t('mains') }[s.type] ?? s.type}
-                {s.maxFlowLpm ? ` · ${t('budget {n} l/min', { n: s.maxFlowLpm })}` : ''}
-                {s.dependsOn ? ` · ${t('depends on {name}', { name: sources?.find((x) => x.id === s.dependsOn)?.name ?? s.dependsOn })}` : ''}
-                {s.pumpEntity ? ` · ${t('pump')}` : ''}
-                {s.energyEntity ? ` · ${t('energy meter')}` : ''}
-              </Text>
-            </Group>
-            <Group gap={4}>
-              <ActionIcon variant="subtle" onClick={() => setEditing({ ...s })}>
-                <IconEdit size={18} />
-              </ActionIcon>
-              <ActionIcon variant="subtle" color="red" onClick={() => api.del(`/sources/${s.id}`).then(reload).catch(notifyErr)}>
-                <IconTrash size={18} />
-              </ActionIcon>
-            </Group>
-          </Group>
-        </Card>
-      ))}
+      <CardGrid min={320}>
+        {(sources ?? []).map((src) => {
+          const live = garden.sources.find((x) => x.id === src.id);
+          return (
+            <div key={src.id} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {live ? (
+                <SourceCard source={sourceView(garden, live)} />
+              ) : (
+                <Panel>
+                  <PanelHeader title={src.name} sub={t('loading…')} />
+                </Panel>
+              )}
+              <UiButton variant="outline" size="sm" icon={<IconEdit size={15} />} onClick={() => setEditing({ ...src })}>
+                {t('Edit {name}', { name: src.name })}
+              </UiButton>
+            </div>
+          );
+        })}
+      </CardGrid>
 
       <Modal opened={!!editing} onClose={() => setEditing(null)} title={editing?.id ? t('Edit source') : t('New source')} size="lg">
         {editing && (
           <Stack>
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs" verticalSpacing="xs">
+            <FieldGrid cols={2} min={200}>
               <TextInput label={t('Name')} value={editing.name ?? ''} onChange={(e) => setEditing({ ...editing, name: e.target.value })} required />
               <Select
                 label={t('Type')}
@@ -88,8 +73,8 @@ export default function SourcesPage() {
                 value={editing.type ?? 'well'}
                 onChange={(v) => setEditing({ ...editing, type: v ?? 'well' })}
               />
-            </SimpleGrid>
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs" verticalSpacing="xs">
+            </FieldGrid>
+            <FieldGrid cols={2} min={200}>
               <NumberInput
                 label={<HintLabel label={t('Max flow budget')} hint={t('l/min, empty = unlimited')} />}
                 value={editing.maxFlowLpm ?? ''}
@@ -102,8 +87,8 @@ export default function SourcesPage() {
                 onChange={(v) => setEditing({ ...editing, dependsOn: v })}
                 clearable
               />
-            </SimpleGrid>
-            <Group grow align="flex-start" wrap="wrap">
+            </FieldGrid>
+            <FieldGrid cols={2} min={200}>
               <EntitySelect
                 label={<HintLabel label={t('Pump entity')} hint={t('kept on while any zone of this source runs')} />}
                 value={editing.pumpEntity ?? null}
@@ -122,9 +107,9 @@ export default function SourcesPage() {
                   onChange={(v) => setEditing({ ...editing, pumpAfterRun: (v as 'off' | 'keep_on' | 'restore') ?? 'off' })}
                 />
               )}
-            </Group>
+            </FieldGrid>
             {editing.pumpEntity && (
-              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs" verticalSpacing="xs">
+              <FieldGrid cols={2} min={160}>
                 <NumberInput
                   label={<HintLabel label={t('Pump start delay')} hint={t('s before valve opens')} />}
                   value={editing.pumpStartDelayS ?? 0}
@@ -135,7 +120,7 @@ export default function SourcesPage() {
                   value={editing.pumpStopDelayS ?? 0}
                   onChange={(v) => setEditing({ ...editing, pumpStopDelayS: Number(v) || 0 })}
                 />
-              </SimpleGrid>
+              </FieldGrid>
             )}
             <EntitySelect
               label={<HintLabel label={t('Energy meter')} hint={t('W or kWh sensor, counted only during watering')} />}
@@ -143,7 +128,7 @@ export default function SourcesPage() {
               onChange={(v) => setEditing({ ...editing, energyEntity: v })}
               domains={['sensor']}
             />
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs" verticalSpacing="xs">
+            <FieldGrid cols={2} min={200}>
               <NumberInput
                 label={<HintLabel label={t('Energy tail after watering')} hint={t('min, e.g. barrel refill')} />}
                 value={editing.energyTail?.minutes ?? 0}
@@ -154,7 +139,7 @@ export default function SourcesPage() {
                   })
                 }
               />
-            </SimpleGrid>
+            </FieldGrid>
             {editing.energyTail && (
               <Stack gap={4}>
                 <Text size="sm">{t('Count the tail after these groups:')}</Text>
@@ -182,7 +167,23 @@ export default function SourcesPage() {
               onChange={(v) => setEditing({ ...editing, okSensor: v })}
               domains={['binary_sensor']}
             />
-            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs" verticalSpacing="xs">
+            <FieldGrid cols={2} min={200}>
+              <EntitySelect
+                label={<HintLabel label={t('Pressure sensor')} hint={t('bar, optional — shown on the source card')} />}
+                value={editing.pressureEntity ?? null}
+                onChange={(v) => setEditing({ ...editing, pressureEntity: v })}
+                domains={['sensor']}
+              />
+              <NumberInput
+                label={<HintLabel label={t('Target pressure')} hint={t('the pressure the pump should hold, marked on the gauge')} />}
+                suffix=" bar"
+                decimalScale={1}
+                step={0.1}
+                value={editing.pressureTargetBar ?? ''}
+                onChange={(v) => setEditing({ ...editing, pressureTargetBar: v === '' ? null : Number(v) })}
+              />
+            </FieldGrid>
+            <FieldGrid cols={3} min={160}>
               <EntitySelect
                 label={<HintLabel label={t('Flow sensor')} hint={t('l/min, optional')} />}
                 value={editing.flowSensor ?? null}
@@ -201,7 +202,7 @@ export default function SourcesPage() {
                 value={editing.flowDeviationPct ?? ''}
                 onChange={(v) => setEditing({ ...editing, flowDeviationPct: v === '' ? null : Number(v) })}
               />
-            </SimpleGrid>
+            </FieldGrid>
             <MultiSelect
               label={
                 <HintLabel
@@ -220,7 +221,7 @@ export default function SourcesPage() {
               value={editing.exclusiveWithSourceIds ?? []}
               onChange={(v) => setEditing({ ...editing, exclusiveWithSourceIds: v })}
             />
-            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs" verticalSpacing="xs">
+            <FieldGrid cols={2} min={160}>
               <NumberInput
                 label={<HintLabel label={t('Capacity')} hint={t('Capacity (L) — enables barrel level tracking')} />}
                 suffix={` ${t('L')}`}
@@ -233,9 +234,9 @@ export default function SourcesPage() {
                 value={editing.refillLpm ?? ''}
                 onChange={(v) => setEditing({ ...editing, refillLpm: v === '' ? null : Number(v) })}
               />
-            </SimpleGrid>
+            </FieldGrid>
             {editing.capacityL ? (
-              <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xs" verticalSpacing="xs">
+              <FieldGrid cols={3} min={160}>
                 <EntitySelect
                   label={<HintLabel label={t('Level sensor')} hint={t('Level sensor (%) — overrides the estimate')} />}
                   value={editing.levelEntity ?? null}
@@ -254,9 +255,29 @@ export default function SourcesPage() {
                   value={editing.blockBelowPct ?? ''}
                   onChange={(v) => setEditing({ ...editing, blockBelowPct: v === '' ? null : Number(v) })}
                 />
-              </SimpleGrid>
+              </FieldGrid>
             ) : null}
-            <Button onClick={save}>{t('Save')}</Button>
+            <Group justify="space-between">
+              <Button onClick={save}>{t('Save')}</Button>
+              {editing.id && sources?.some((x) => x.id === editing.id) && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  leftSection={<IconTrash size={16} />}
+                  onClick={() =>
+                    api
+                      .del(`/sources/${editing.id}`)
+                      .then(() => {
+                        setEditing(null);
+                        reload();
+                      })
+                      .catch(notifyErr)
+                  }
+                >
+                  {t('Delete source')}
+                </Button>
+              )}
+            </Group>
           </Stack>
         )}
       </Modal>

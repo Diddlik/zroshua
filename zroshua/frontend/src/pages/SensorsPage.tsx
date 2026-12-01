@@ -8,19 +8,48 @@ import {
   Select,
   Stack,
   Switch,
-  Text,
   TextInput,
   Title,
 } from '@mantine/core';
 import { IconTrash } from '@tabler/icons-react';
 import { notifications } from '@mantine/notifications';
-import { api, Group as ZGroup, Settings, SoilTrigger, TempTrigger, Zone } from '../api';
+import { api, EngineState, Group as ZGroup, Settings, SoilTrigger, TempTrigger, Zone } from '../api';
 import { useResource } from '../hooks';
 import { EntityMultiSelect, EntitySelect, SliderInput } from '../components/common';
 import { t } from '../i18n';
 import { HintLabel, HintTitle } from '../components/Hint';
+import { CardGrid, FieldGrid, Section } from '../ui/kit';
+import { SensorCard } from '../ui/garden';
+import { sensorViews } from '../view/garden';
+import { useGarden } from '../view/useGarden';
+import { useMediaQuery } from '@mantine/hooks';
 
-export default function SensorsPage() {
+/**
+ * Live rain and soil sensors on top — the same cards as the Lovelace «sensors» view, the ones
+ * that need you first and, on a phone, compact — and the trigger settings under them.
+ */
+function LiveSensors({ state }: { state: EngineState | null }) {
+  const { garden } = useGarden(state, ['sensors', 'weather']);
+  const phone = useMediaQuery('(max-width: 640px)');
+  const views = sensorViews(garden);
+  if (!views.length) return null;
+  const need = views.filter((v) => v.state === 'skip' || v.state === 'off').length;
+  return (
+    <Section
+      id="live-sensors"
+      title={t('Rain and soil')}
+      meta={need ? t('{n} sensors · {k} need a look', { n: views.length, k: need }) : t('{n} sensors', { n: views.length })}
+    >
+      <CardGrid min={320}>
+        {views.map((v, i) => (
+          <SensorCard key={v.id} sensor={v} compact={!!phone && i > 0} />
+        ))}
+      </CardGrid>
+    </Section>
+  );
+}
+
+export default function SensorsPage({ state }: { state: EngineState | null }) {
   const { data: settings, reload } = useResource<Settings>('/settings');
   const { data: zones } = useResource<Zone[]>('/zones');
   const { data: groups } = useResource<ZGroup[]>('/groups');
@@ -48,8 +77,9 @@ export default function SensorsPage() {
   ];
 
   return (
-    <Stack>
-      <Title order={3}>{t('Sensors')}</Title>
+    <Stack gap="xl">
+      <LiveSensors state={state} />
+      <Title order={3}>{t('Sensor rules')}</Title>
 
       <Card withBorder>
         <Group justify="space-between" mb="sm">
@@ -77,7 +107,7 @@ export default function SensorsPage() {
             onChange={(v) => setS({ ...s, rainSensor: { ...s.rainSensor, entities: v } })}
             domains={['binary_sensor']}
           />
-          <Group grow>
+          <FieldGrid cols={2} min={160}>
             <NumberInput
               label={<HintLabel label={t('Quorum')} hint={t('how many must be wet')} />}
               min={1}
@@ -93,7 +123,7 @@ export default function SensorsPage() {
               value={s.rainSensor.onWetDuringRun}
               onChange={(v) => setS({ ...s, rainSensor: { ...s.rainSensor, onWetDuringRun: (v as any) ?? 'stop_all' } })}
             />
-          </Group>
+          </FieldGrid>
           <SliderInput
             label={<HintLabel label={t('Dry-out delay')} hint={t('watering stays blocked after rain')} />}
             value={s.rainSensor.dryOutHours}
@@ -154,7 +184,7 @@ export default function SensorsPage() {
                     <IconTrash size={16} />
                   </ActionIcon>
                 </Group>
-                <Group grow>
+                <FieldGrid cols={2} min={200}>
                   <EntitySelect label={t('Moisture sensor (%)')} value={trigger.sensor || null} onChange={(v) => set({ sensor: v ?? '' })} domains={['sensor']} />
                   <Select
                     label={t('Waters')}
@@ -165,8 +195,8 @@ export default function SensorsPage() {
                       set({ targetKind: kind as 'zone' | 'group', targetId: id });
                     }}
                   />
-                </Group>
-                <Group grow mt="xs">
+                </FieldGrid>
+                <FieldGrid cols={3} min={160} style={{ marginTop: 'var(--mantine-spacing-xs)' }}>
                   <NumberInput
                     label={t('Start below (%)')}
                     value={trigger.startBelowPct ?? ''}
@@ -178,8 +208,8 @@ export default function SensorsPage() {
                     value={trigger.cooldownHours}
                     onChange={(v) => set({ cooldownHours: Number(v) || 6 })}
                   />
-                </Group>
-                <Group grow mt="xs">
+                </FieldGrid>
+                <FieldGrid cols={2} min={160} style={{ marginTop: 'var(--mantine-spacing-xs)' }}>
                   <NumberInput
                     label={t('Block scheduled watering above (%)')}
                     value={trigger.blockAbovePct ?? ''}
@@ -190,7 +220,7 @@ export default function SensorsPage() {
                     value={trigger.staleAfterHours}
                     onChange={(v) => set({ staleAfterHours: Number(v) || 12 })}
                   />
-                </Group>
+                </FieldGrid>
                 <Switch
                   mt="xs"
                   label={<HintLabel label={t('Ignore rain sensor')} hint={t('Fire and keep watering even while the rain sensor is wet — e.g. soil under a roof or in a greenhouse')} />}
@@ -252,7 +282,7 @@ export default function SensorsPage() {
                     <IconTrash size={16} />
                   </ActionIcon>
                 </Group>
-                <Group grow>
+                <FieldGrid cols={2} min={200}>
                   <EntitySelect label={t('Temperature sensor')} value={trigger.sensor || null} onChange={(v) => set({ sensor: v ?? '' })} domains={['sensor']} />
                   <Select
                     label={t('Waters')}
@@ -263,20 +293,20 @@ export default function SensorsPage() {
                       set({ targetKind: kind as 'zone' | 'group', targetId: id });
                     }}
                   />
-                </Group>
-                <Group grow mt="xs">
+                </FieldGrid>
+                <FieldGrid cols={3} min={160} style={{ marginTop: 'var(--mantine-spacing-xs)' }}>
                   <NumberInput label={t('Above (°C)')} value={trigger.aboveC} onChange={(v) => set({ aboveC: Number(v) || 30 })} />
                   <TextInput type="time" label={t('Window from')} value={trigger.windowFrom} onChange={(e) => e.target.value && set({ windowFrom: e.target.value })} />
                   <TextInput type="time" label={t('Window to')} value={trigger.windowTo} onChange={(e) => e.target.value && set({ windowTo: e.target.value })} />
-                </Group>
-                <Group grow mt="xs">
+                </FieldGrid>
+                <FieldGrid cols={2} min={140} style={{ marginTop: 'var(--mantine-spacing-xs)' }}>
                   <NumberInput label={t('Run (min)')} value={trigger.runMin} onChange={(v) => set({ runMin: Number(v) || 10 })} />
                   <NumberInput
                     label={<HintLabel label={t('Cooldown (h)')} hint={t('24 = at most once a day')} />}
                     value={trigger.cooldownHours}
                     onChange={(v) => set({ cooldownHours: Number(v) || 24 })}
                   />
-                </Group>
+                </FieldGrid>
                 <Switch
                   mt="xs"
                   label={t('Ignore rain sensor')}

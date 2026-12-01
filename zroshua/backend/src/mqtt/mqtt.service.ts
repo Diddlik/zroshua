@@ -6,6 +6,8 @@ import { Run, Zone } from '../db/entities';
 import { ConfigService } from '../config/config.service';
 import { EngineService } from '../engine/engine.service';
 import { env } from '../env';
+import { SimMqttClient } from '../sim/sim-mqtt';
+import { OverviewService } from '../overview/overview.service';
 
 const AVAIL_TOPIC = 'zroshua/status';
 const DISCOVERY_PREFIX = 'homeassistant';
@@ -36,6 +38,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     @Inject(DATA_SOURCE) ds: DataSource,
     private readonly config: ConfigService,
     private readonly engine: EngineService,
+    private readonly overview: OverviewService,
   ) {
     this.runs = ds.getRepository(Run);
   }
@@ -56,12 +59,15 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
     const url = `mqtt://${creds.host}:${creds.port}`;
     this.status = { configured: true, connected: false, broker: `${creds.host}:${creds.port}`, source: creds.source, detail: 'connecting…' };
-    this.client = mqtt.connect(url, {
-      username: creds.user || undefined,
-      password: creds.password || undefined,
-      will: { topic: AVAIL_TOPIC, payload: Buffer.from('offline'), retain: true, qos: 1 },
-      reconnectPeriod: 5000,
-    });
+    // the stand talks to its in-process broker through the same client surface
+    this.client = env.sim.enabled
+      ? (new SimMqttClient() as unknown as MqttClient)
+      : mqtt.connect(url, {
+          username: creds.user || undefined,
+          password: creds.password || undefined,
+          will: { topic: AVAIL_TOPIC, payload: Buffer.from('offline'), retain: true, qos: 1 },
+          reconnectPeriod: 5000,
+        });
     this.client.on('connect', () => {
       this.status.connected = true;
       this.status.detail = 'connected';
@@ -93,6 +99,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
   /** Dev env vars take precedence; otherwise ask the Supervisor services API (Mosquitto add-on). */
   private async resolveCredentials(): Promise<{ host: string; port: number; user?: string; password?: string; source: string } | null> {
+    if (env.sim.enabled) return { host: 'simulator', port: 1883, source: 'simulator' };
     if (env.mqtt.host) {
       return { host: env.mqtt.host, port: env.mqtt.port ?? 1883, user: env.mqtt.user, password: env.mqtt.password, source: 'options' };
     }
@@ -298,11 +305,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    await this.publishHub(snapshot, zones, liters, kwh);
+    await this.publishHub(snapshot, zones, liters, kwh, rows);
   }
 
   /** Full snapshot for the Lovelace card: compact state + rich json attributes. */
-  private async publishHub(snapshot: any, zones: Zone[], litersToday: number, kwhToday: number) {
+  private async publishHub(snapshot: any, zones: Zone[], litersToday: number, kwhToday: number, runsToday: Run[] = []) {
     const groups = await this.config.groups.find({ order: { orderIndex: 'ASC' } });
     const settings = await this.config.getSettings();
     const activeZoneIds = new Set(snapshot.active.map((a: any) => a.zoneId));
@@ -319,6 +326,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       ts: u.ts,
       minutes: Math.round(u.durationMin ?? u.zones.reduce((a: number, z: any) => a + z.minutes, 0)),
       zones: u.zones.map((z: any) => z.name),
+      zoneIds: u.zones.map((z: any) => z.zoneId),
+      zoneMinutes: u.zones.map((z: any) => Math.round(z.minutes)),
       willSkip: u.willSkip ?? false,
       skipReason: u.skipReasons?.[0] ?? null,
       maybeSkip: u.maybeSkip?.[0] ?? null,
@@ -346,8 +355,27 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       sk: e.skip === 'certain' ? 1 : e.skip === 'possible' ? 2 : 0,
     }));
 
+    // the same live data the add-on panel shows, so the card can draw the same cards
+    const [sources, sensors, attention, days, insights] = await Promise.all([
+      this.overview.sources().catch(() => []),
+      this.overview.sensors(true).catch(() => []),
+      this.overview.attention().catch(() => []),
+      this.overview.daily(14).catch(() => []),
+      this.overview.insights(7).catch(() => null),
+    ]);
+    const weather = await this.overview.weather().catch(() => null);
+
+    const last = await this.engine.lastRuns().catch(() => ({ zones: {} as Record<string, number>, groups: {} as Record<string, number> }));
+
     const attrs = {
       updated: new Date().toISOString(),
+      sources,
+      sensors: sensors.map((x) => ({ ...x, history: x.history.map((v) => (v == null ? null : Math.round(v * 10) / 10)) })),
+      attention,
+      days,
+      usage: insights?.usage ?? [],
+      findings: insights?.findings ?? [],
+      weather,
       paused: snapshot.paused,
       snoozeUntil: snapshot.snoozeUntil,
       haConnected: snapshot.haConnected,
@@ -360,6 +388,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       timeline,
       timelineEnv,
       sourceLevels: (snapshot as any).sourceLevels ?? [],
+      // today's finished runs: the «done» bars of the card's timeline
+      doneToday: runsToday
+        .filter((r) => r.category !== 'tail' && r.endTs)
+        .slice(-120)
+        .map((r) => ({ gid: r.groupId, z: zones.find((z) => z.id === r.zoneId)?.name ?? r.zoneId, s: Number(r.startTs), e: Number(r.endTs) })),
       zones: zones.map((z) => {
         const run = snapshot.active.find((a: any) => a.zoneId === z.id);
         return {
@@ -374,6 +407,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           maxMin: z.maxRuntimeMin,
           groupIds: groups.filter((g) => g.zoneIds.includes(z.id)).map((g) => g.id),
           endsAt: run ? run.endsAt : null,
+          progress: run ? +run.progress.toFixed(3) : null,
+          lastTs: last.zones[z.id] ?? null,
+          sourceId: z.sourceId,
+          flowLpm: z.flowLpm == null ? null : typeof z.flowLpm === 'number' ? z.flowLpm : (z.flowLpm.min + z.flowLpm.max) / 2,
           pausedUntil: z.snoozeUntil && Number(z.snoozeUntil) > Date.now() ? Number(z.snoozeUntil) : null,
         };
       }),
@@ -389,6 +426,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           activeZones: snapshot.active.filter((a: any) => a.groupId === g.id).length,
           queuedZones: snapshot.queue.filter((q: any) => q.groupId === g.id).length,
           zoneCount: g.zoneIds.length,
+          zoneIds: g.zoneIds,
+          lastTs: last.groups[g.id] ?? null,
           schedules: (g.schedules ?? []).filter((s) => s.enabled).length,
           nextTs: next?.ts ?? null,
           nextMinutes: next?.minutes ?? null,
@@ -444,6 +483,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       }
       case 'stop_group':
         return void (await this.engine.stopGroup(cmd.groupId));
+      case 'extend_zone':
+        return void (await this.engine.extendZone(cmd.zoneId, Number(cmd.minutes) || 5));
+      case 'clear_fault':
+        return void this.engine.clearFault(cmd.zoneId);
       case 'stop_all':
         return void (await this.engine.stopAll('manual_stop'));
       case 'snooze':
